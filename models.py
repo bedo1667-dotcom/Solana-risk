@@ -1,33 +1,46 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Optional, Any
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
 
 @dataclass
 class CoinSnapshot:
     mint: str
     symbol: str
     name: str
-    age_minutes: float
-    mint_authority_open: object
-    freeze_authority_open: object
-    lp_locked_or_burned_pct: object
-    linked_wallet_network: object
-    top10_holding_pct: object
-    dev_holding_pct: object
-    flagged_early_wallets_pct: object
-    liquidity_usd: object
-    fdv_usd: object
-    lp_jump_1h_pct: object
-    trades_per_hour: object
-    volume_1h_usd: object
-    price_change_5m_pct: float = 0.0
-    lp_change_pct: float = 0.0
+
+    age_minutes: Optional[float] = None
+
+    mint_authority_open: Any = None
+    freeze_authority_open: Any = None
+
+    lp_locked_or_burned_pct: Any = None
+    linked_wallet_network: Any = None
+
+    top10_holding_pct: Any = None
+    dev_holding_pct: Any = None
+    flagged_early_wallets_pct: Any = None
+
+    liquidity_usd: Any = None
+    fdv_usd: Any = None
+    lp_jump_1h_pct: Any = None
+    trades_per_hour: Any = None
+    volume_1h_usd: Any = None
+
+    price_change_5m_pct: Any = None
+    lp_change_pct: Any = None
+
     scan_count: int = 0
+
     first_seen_at: str = field(default_factory=utc_now)
-    narrative: object = None
+
+    narrative: Any = None
+
 
 @dataclass
 class AgentResult:
@@ -37,6 +50,7 @@ class AgentResult:
     evidence: str = ""
     checked_at: str = field(default_factory=utc_now)
 
+
 @dataclass
 class Decision:
     mint: str
@@ -45,6 +59,7 @@ class Decision:
     named_risk: str
     reasons: list
     decided_at: str = field(default_factory=utc_now)
+
 
 @dataclass
 class PaperPosition:
