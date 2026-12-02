@@ -1,9 +1,9 @@
 
 import time
 import traceback
-import config
 
-from data import MockDataProvider
+from data import PumpPortalDataProvider
+
 from agents import (
     RugAgent,
     SniperAgent,
@@ -11,14 +11,16 @@ from agents import (
     NarrativeAgent,
     CourtAgent
 )
-from models import Decision
+
 from ledger import Ledger
+from models import Decision
 
 
 SCAN_INTERVAL = 60
 
 
 def assess(coin):
+
     results = [
         RugAgent().check(coin),
         SniperAgent().check(coin),
@@ -29,7 +31,10 @@ def assess(coin):
     court = CourtAgent().decide(coin, results)
     results.append(court)
 
-    vetoes = [r for r in results if r.veto]
+    vetoes = [
+        result for result in results
+        if result.veto
+    ]
 
     verdict = "PASS" if vetoes else "BUY_CANDIDATE"
 
@@ -48,18 +53,55 @@ def assess(coin):
     )
 
 
-def run_mock():
-    ledger = Ledger()
-    provider = MockDataProvider()
+def print_decision(coin, decision):
 
+    print("\n------------------------------", flush=True)
+    print("COIN:", coin.name, flush=True)
+    print("SYMBOL:", coin.symbol, flush=True)
+    print("MINT:", coin.mint, flush=True)
+    print("AGE:", round(coin.age_minutes or 0, 2), "minutes", flush=True)
+    print("SCAN COUNT:", coin.scan_count, flush=True)
+    print("VERDICT:", decision.verdict, flush=True)
+    print("MAIN RISK:", decision.named_risk, flush=True)
+
+    for result in decision.reasons:
+
+        status = "VETO" if result.veto else "CLEAR"
+
+        print(
+            status,
+            "|",
+            result.agent,
+            "|",
+            result.reason,
+            flush=True
+        )
+
+    if decision.verdict == "BUY_CANDIDATE":
+        print(
+            "NOT OPENED: Human approval required.",
+            flush=True
+        )
+
+
+def run():
+
+    print("\n================================", flush=True)
     print("SOLANA RISK DESK STARTED", flush=True)
-    print("MOCK MODE / PAPER MODE", flush=True)
+    print("PUMPPORTAL LIVE DATA", flush=True)
+    print("PAPER MODE ONLY", flush=True)
     print("NO REAL TRADES", flush=True)
+    print("NO WALLET REQUIRED", flush=True)
     print("SCAN INTERVAL:", SCAN_INTERVAL, "SECONDS", flush=True)
+    print("================================\n", flush=True)
+
+    provider = PumpPortalDataProvider()
+    ledger = Ledger()
 
     scan_number = 0
 
     while True:
+
         scan_number += 1
 
         print("\n==============================", flush=True)
@@ -67,48 +109,41 @@ def run_mock():
         print("==============================", flush=True)
 
         try:
+
             coins = provider.fetch_new_coins()
 
             if not coins:
-                print("No coins found in this scan.", flush=True)
-
-            for coin in coins:
-                decision = assess(coin)
-
-                ledger.record_decision(
-                    decision,
-                    coin.scan_count
-                )
-
                 print(
-                    "\n",
-                    coin.symbol,
-                    decision.verdict,
+                    "No tokens received yet. Waiting for live events.",
                     flush=True
                 )
 
-                print("Risk:", decision.named_risk, flush=True)
+            for coin in coins:
 
-                for result in decision.reasons:
-                    status = "VETO" if result.veto else "CLEAR"
+                try:
+                    decision = assess(coin)
 
-                    print(
-                        status,
-                        result.agent,
-                        result.reason,
-                        flush=True
+                    ledger.record_decision(
+                        decision,
+                        coin.scan_count
                     )
 
-                if decision.verdict == "BUY_CANDIDATE":
+                    print_decision(coin, decision)
+
+                except Exception as coin_error:
+
                     print(
-                        "NOT OPENED: Human approval required.",
+                        "COIN ANALYSIS ERROR:",
+                        coin.symbol,
+                        repr(coin_error),
                         flush=True
                     )
 
             ledger.show_ledger()
 
-        except Exception:
-            print("SCAN ERROR:", flush=True)
+        except Exception as e:
+
+            print("SCAN ERROR:", repr(e), flush=True)
             traceback.print_exc()
 
         print(
@@ -122,11 +157,4 @@ def run_mock():
 
 
 if __name__ == "__main__":
-    if config.MOCK_MODE:
-        run_mock()
-    else:
-        print(
-            "LIVE MODE IS NOT IMPLEMENTED. "
-            "Stopping safely.",
-            flush=True
-        )
+    run()
