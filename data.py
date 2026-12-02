@@ -1,67 +1,108 @@
 
+import time
+import requests
+from datetime import datetime, timezone
+
 from models import CoinSnapshot
 
-class MockDataProvider:
+
+PUMP_API = "https://frontend-api-v3.pump.fun/coins"
+
+
+class PumpFunDataProvider:
+
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "application/json"
+        })
+        self.seen = {}
+        self.scan_counts = {}
 
     def fetch_new_coins(self):
+        params = {
+            "offset": 0,
+            "limit": 50,
+            "sort": "created_timestamp",
+            "order": "DESC",
+            "includeNsfw": "false"
+        }
 
-        return [
-            CoinSnapshot(
-                mint="MOCK_RUG_MINT",
-                symbol="RUG",
-                name="Mock Rug",
-                age_minutes=42,
-                mint_authority_open=True,
-                freeze_authority_open=False,
-                lp_locked_or_burned_pct=98,
-                linked_wallet_network=False,
-                top10_holding_pct=18,
-                dev_holding_pct=1,
-                flagged_early_wallets_pct=2,
-                liquidity_usd=85000,
-                fdv_usd=700000,
-                lp_jump_1h_pct=4,
-                trades_per_hour=420,
-                volume_1h_usd=110000,
-                scan_count=3,
-                narrative={
-                    "story": "Mock community meme",
-                    "stage": "early",
-                    "shill_pattern": "organic",
-                    "catalysts_48h": [],
-                    "dev_red_flags": [],
-                    "evidence": "MOCK DATA"
-                }
-            ),
+        response = self.session.get(
+            PUMP_API,
+            params=params,
+            timeout=20
+        )
+        response.raise_for_status()
 
-            CoinSnapshot(
-                mint="MOCK_CANDIDATE_MINT",
-                symbol="SAFE",
-                name="Mock Candidate",
-                age_minutes=28,
-                mint_authority_open=False,
-                freeze_authority_open=False,
-                lp_locked_or_burned_pct=98,
-                linked_wallet_network=False,
-                top10_holding_pct=22,
-                dev_holding_pct=1.1,
-                flagged_early_wallets_pct=4,
-                liquidity_usd=90000,
-                fdv_usd=800000,
-                lp_jump_1h_pct=5,
-                trades_per_hour=260,
-                volume_1h_usd=150000,
-                scan_count=3,
-                narrative={
-                    "story": "Mock community meme",
-                    "stage": "early",
-                    "shill_pattern": "organic",
-                    "catalysts_48h": [],
-                    "dev_red_flags": [],
-                    "evidence": "MOCK DATA"
-                }
+        data = response.json()
+
+        if not isinstance(data, list):
+            raise ValueError("Unexpected Pump.fun API response")
+
+        coins = []
+
+        for item in data:
+            mint = item.get("mint")
+
+            if not mint:
+                continue
+
+            self.scan_counts[mint] = self.scan_counts.get(mint, 0) + 1
+
+            created = item.get("created_timestamp")
+
+            age_minutes = None
+
+            if created is not None:
+                try:
+                    timestamp = float(created)
+
+                    if timestamp > 1000000000000:
+                        timestamp /= 1000
+
+                    age_minutes = max(
+                        0,
+                        (datetime.now(timezone.utc).timestamp() - timestamp) / 60
+                    )
+                except (ValueError, TypeError):
+                    age_minutes = None
+
+            coin = CoinSnapshot(
+                mint=mint,
+                symbol=item.get("symbol") or "UNKNOWN",
+                name=item.get("name") or "Unknown",
+                age_minutes=age_minutes,
+
+                # Pump.fun list endpoint does not verify these fields.
+                mint_authority_open=None,
+                freeze_authority_open=None,
+                lp_locked_or_burned_pct=None,
+                linked_wallet_network=None,
+                top10_holding_pct=None,
+                dev_holding_pct=None,
+                flagged_early_wallets_pct=None,
+
+                liquidity_usd=None,
+                fdv_usd=None,
+                lp_jump_1h_pct=None,
+                trades_per_hour=None,
+                volume_1h_usd=None,
+
+                scan_count=self.scan_counts[mint],
+
+                narrative=None
             )
-        ]
+
+            coins.append(coin)
+
+        return coins
 
     def fetch_position_updates(self, positions):
         return {}
+
+
+# Backward-compatible class name for main.py
+class MockDataProvider(PumpFunDataProvider):
+    pass
