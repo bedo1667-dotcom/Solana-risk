@@ -1,92 +1,125 @@
 
-import requests
+import asyncio
+import json
+import threading
+import time
 from datetime import datetime, timezone
+
+import websockets
+
 from models import CoinSnapshot
 
 
-PUMP_API = "https://frontend-api-v3.pump.fun/coins"
+PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
 
 
-class PumpFunDataProvider:
+class PumpPortalDataProvider:
 
     def __init__(self):
-        self.session = requests.Session()
-
-        self.session.headers.update({
-            "User-Agent": "Mozilla/5.0",
-            "Accept": "application/json",
-            "Origin": "https://pump.fun",
-            "Referer": "https://pump.fun/"
-        })
-
+        self.coins = {}
         self.scan_counts = {}
+        self.created_times = {}
 
-    def fetch_new_coins(self):
+        self.lock = threading.Lock()
+        self.connected = threading.Event()
+        self.started = False
+        self.thread = None
 
-        response = None
+    def start(self):
+        if self.started:
+            return
 
-        try:
-            params = {
-                "offset": 0,
-                "limit": 50,
-                "sort": "created_timestamp",
-                "order": "DESC",
-                "includeNsfw": "false"
-            }
+        self.started = True
+        self.thread = threading.Thread(
+            target=self._thread_worker,
+            daemon=True
+        )
+        self.thread.start()
 
-            response = self.session.get(
-                PUMP_API,
-                params=params,
-                timeout=20
-            )
+    def _thread_worker(self):
+        asyncio.run(self._listen_forever())
 
-            response.raise_for_status()
+    async def _listen_forever(self):
+        delay = 3
 
-            data = response.json()
+        while True:
+            try:
+                print("PUMPPORTAL: Connecting...", flush=True)
 
-            if not isinstance(data, list):
-                raise ValueError("Beklenmeyen API yanıtı")
+                async with websockets.connect(
+                    PUMPPORTAL_WS,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=10,
+                    max_size=2**22
+                ) as ws:
 
-            coins = []
+                    await ws.send(json.dumps({
+                        "method": "subscribeNewToken"
+                    }))
 
-            for item in data:
+                    self.connected.set()
+                    delay = 3
 
-                mint = item.get("mint")
+                    print(
+                        "PUMPPORTAL: CONNECTED",
+                        flush=True
+                    )
+                    print(
+                        "PUMPPORTAL: New token subscription active",
+                        flush=True
+                    )
 
-                if not mint:
-                    continue
+                    async for message in ws:
+                        self._handle_message(message)
 
-                self.scan_counts[mint] = (
-                    self.scan_counts.get(mint, 0) + 1
+            except Exception as e:
+                self.connected.clear()
+
+                print(
+                    "PUMPPORTAL CONNECTION ERROR:",
+                    repr(e),
+                    flush=True
                 )
 
-                created = item.get("created_timestamp")
-                age_minutes = None
+                print(
+                    "Reconnecting in",
+                    delay,
+                    "seconds",
+                    flush=True
+                )
 
-                if created is not None:
-                    try:
-                        timestamp = float(created)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
 
-                        if timestamp > 1000000000000:
-                            timestamp /= 1000
+    def _handle_message(self, message):
+        try:
+            item = json.loads(message)
 
-                        age_minutes = max(
-                            0,
-                            (
-                                datetime.now(timezone.utc).timestamp()
-                                - timestamp
-                            ) / 60
-                        )
+            if not isinstance(item, dict):
+                return
 
-                    except (ValueError, TypeError):
-                        age_minutes = None
+            mint = item.get("mint")
+
+            if not mint:
+                return
+
+            tx_type = item.get("txType")
+
+            if tx_type and tx_type != "create":
+                return
+
+            with self.lock:
+
+                if mint in self.coins:
+                    return
 
                 coin = CoinSnapshot(
                     mint=mint,
                     symbol=item.get("symbol") or "UNKNOWN",
                     name=item.get("name") or "Unknown",
 
-                    age_minutes=age_minutes,
+                    age_minutes=0,
 
                     mint_authority_open=None,
                     freeze_authority_open=None,
@@ -105,47 +138,76 @@ class PumpFunDataProvider:
                     price_change_5m_pct=None,
                     lp_change_pct=None,
 
-                    scan_count=self.scan_counts[mint],
+                    scan_count=0,
                     narrative=None
                 )
 
-                coins.append(coin)
+                self.coins[mint] = coin
+                self.scan_counts[mint] = 0
+                self.created_times[mint] = time.time()
 
             print(
-                "PUMPFUN DATA RECEIVED:",
-                len(coins),
-                "coins",
+                "NEW TOKEN:",
+                coin.symbol,
+                "|",
+                mint,
                 flush=True
             )
 
-            return coins
+        except Exception as e:
+            print(
+                "TOKEN PARSE ERROR:",
+                repr(e),
+                flush=True
+            )
 
-        except requests.exceptions.HTTPError as e:
+    def fetch_new_coins(self):
+        self.start()
 
-            print("PUMPFUN HTTP ERROR:", e, flush=True)
+        if not self.connected.wait(timeout=10):
+            print(
+                "WARNING: PumpPortal connection not confirmed yet.",
+                flush=True
+            )
 
-            if response is not None:
-                print(
-                    "SERVER RESPONSE:",
-                    response.text[:1000],
-                    flush=True
+        now = time.time()
+        result = []
+
+        with self.lock:
+
+            expired = []
+
+            for mint, coin in self.coins.items():
+
+                created_at = self.created_times.get(mint, now)
+                age_minutes = max(0, (now - created_at) / 60)
+
+                if age_minutes > 60:
+                    expired.append(mint)
+                    continue
+
+                self.scan_counts[mint] = (
+                    self.scan_counts.get(mint, 0) + 1
                 )
 
-            return []
+                coin.age_minutes = age_minutes
+                coin.scan_count = self.scan_counts[mint]
 
-        except requests.exceptions.RequestException as e:
+                result.append(coin)
 
-            print("PUMPFUN CONNECTION ERROR:", e, flush=True)
-            return []
+            for mint in expired:
+                self.coins.pop(mint, None)
+                self.scan_counts.pop(mint, None)
+                self.created_times.pop(mint, None)
 
-        except Exception as e:
+        print(
+            "PUMPPORTAL DATA:",
+            len(result),
+            "tracked tokens",
+            flush=True
+        )
 
-            print("DATA ERROR:", repr(e), flush=True)
-            return []
+        return result
 
     def fetch_position_updates(self, positions):
         return {}
-
-
-class MockDataProvider(PumpFunDataProvider):
-    pass
